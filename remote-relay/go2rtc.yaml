@@ -1,0 +1,16 @@
+# Mẫu cấu hình go2rtc để xem camera Imou & Ezviz từ xa qua 4G/5G (dùng kèm Tailscale hoặc Cloudflare Tunnel)
+api:
+  listen: ":1984"
+
+rtsp:
+  listen: ":8554"
+
+streams:
+  imou_1:
+    - rtsp://admin:SAFETY_CODE_1@192.168.1.111:554/cam/realmonitor?channel=1&subtype=0
+  imou_2:
+    - rtsp://admin:SAFETY_CODE_2@192.168.1.112:554/cam/realmonitor?channel=1&subtype=0
+  ezviz_1:
+    - rtsp://admin:VERIFY_CODE_1@192.168.1.113:554/h264_stream
+  ezviz_2:
+    - rtsp://admin:VERIFY_CODE_2@192.168.1.114:554/h264_stream

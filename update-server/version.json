@@ -1,0 +1,7 @@
+{
+  "versionCode": 10,
+  "versionName": "2.6.0",
+  "apkUrl": "http://192.168.1.100:8080/app-debug.apk",
+  "changelog": "- Sửa triệt để hiển thị xoay ngang (NavigationRail gọn bên trái, lưới 16:9 tràn màn hình, toàn màn hình ẩn thanh hệ thống + tự ẩn nút điều khiển)\n- Thêm tính năng Đàm thoại 2 chiều (ONVIF RTSP Backchannel + Imou CGI + thanh sóng micro trực tiếp)\n- Thêm chế độ Xem từ xa khi không ở nhà 4G/5G (tự động chuyển LAN / DDNS / Relay / Tailscale VPN)\n- Động cơ kép ExoPlayer + libVLC 3.6.3 phát mượt cả Imou & Ezviz CS-C6N",
+  "mandatory": false
+}
