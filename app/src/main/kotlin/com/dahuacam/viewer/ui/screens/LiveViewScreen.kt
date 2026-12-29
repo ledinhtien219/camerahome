@@ -123,8 +123,10 @@ import com.dahuacam.viewer.model.CameraChannel
 import com.dahuacam.viewer.model.CameraLimits
 import com.dahuacam.viewer.model.EmbeddedTailscaleState
 import com.dahuacam.viewer.model.GridLayoutMode
+import com.dahuacam.viewer.model.RemoteAccessMode
 import com.dahuacam.viewer.model.TailscaleStatus
 import com.dahuacam.viewer.network.LanScanner
+import com.dahuacam.viewer.network.TailscaleTunnelManager
 import com.dahuacam.viewer.network.TalkbackState
 import com.dahuacam.viewer.ui.components.FrameCaptureController
 import com.dahuacam.viewer.ui.components.KeepScreenOnEffect
@@ -147,6 +149,7 @@ fun LiveViewScreen(
     isDarkTheme: Boolean,
     localNet: LanScanner.LocalNetworkInfo?,
     isAwayFromHome: Boolean,
+    isSameSubnetAway: Boolean,
     tailscaleStatus: TailscaleStatus,
     cameras: List<CameraChannel>,
     refreshNonce: Int,
@@ -154,6 +157,7 @@ fun LiveViewScreen(
     onToggleTheme: () -> Unit,
     onChangeGridLayout: (GridLayoutMode) -> Unit,
     onToggleEmbeddedTailscale: (Boolean) -> Unit,
+    onQuickTailscalePillTap: () -> Unit,
     onOpenScanner: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSingleCamera: (CameraChannel) -> Unit
@@ -188,6 +192,27 @@ fun LiveViewScreen(
 
     val hasAnyRemote = remember(enabledCameras, settings, tailscaleStatus) {
         tailscaleStatus.isConnected || enabledCameras.any { RtspUrlBuilder.hasRemoteConfigured(it, settings) }
+    }
+    val usingTailscaleNow = remember(settings, isAwayFromHome, tailscaleStatus) {
+        tailscaleStatus.isConnected && TailscaleTunnelManager.shouldUseTunnel(settings, isAwayFromHome)
+    }
+
+    fun handleTailscalePillClick() {
+        when {
+            tailscaleStatus.state == EmbeddedTailscaleState.NEEDS_LOGIN && tailscaleStatus.authUrl.isNotBlank() -> {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tailscaleStatus.authUrl)))
+                }.onFailure { onOpenSettings() }
+            }
+            tailscaleStatus.state == EmbeddedTailscaleState.NEEDS_LOGIN ||
+                tailscaleStatus.state == EmbeddedTailscaleState.STARTING -> {
+                onOpenSettings()
+            }
+            tailscaleStatus.isConnected && usingTailscaleNow && settings.remoteAccessMode == RemoteAccessMode.AUTO -> {
+                onOpenSettings()
+            }
+            else -> onQuickTailscalePillTap()
+        }
     }
 
     val pulse = rememberInfiniteTransition(label = "live_dot")
@@ -256,6 +281,13 @@ fun LiveViewScreen(
                         }
                     }
                     Spacer(Modifier.width(4.dp))
+                    TailscaleQuickPill(
+                        tailscaleStatus = tailscaleStatus,
+                        usingTailscaleNow = usingTailscaleNow,
+                        isAwayFromHome = isAwayFromHome,
+                        compact = true,
+                        onClick = { handleTailscalePillClick() }
+                    )
                     HeaderPillIconButton(
                         icon = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                         contentDescription = "Sáng/Tối",
@@ -328,10 +360,12 @@ fun LiveViewScreen(
                             Text(
                                 text = when {
                                     settings.demoMode -> "Demo • ${enabledCameras.size}/${CameraLimits.MAX_CAMERAS} camera"
-                                    tailscaleStatus.isConnected -> "Tailscale tích hợp (${tailscaleStatus.selfIp.ifBlank { "OK" }}) • ${enabledCameras.size} cam"
+                                    usingTailscaleNow -> "Tailscale tích hợp (${tailscaleStatus.selfIp.ifBlank { "OK" }}) • ${enabledCameras.size} cam"
                                     tailscaleStatus.state == EmbeddedTailscaleState.STARTING -> "Đang nối Tailscale tích hợp..."
                                     tailscaleStatus.state == EmbeddedTailscaleState.NEEDS_LOGIN -> "Tailscale chờ đăng nhập • Bấm để xác thực"
                                     localNet?.hasVpnTunnel == true -> "VPN Từ xa • ${enabledCameras.size}/${CameraLimits.MAX_CAMERAS} cam"
+                                    isSameSubnetAway && hasAnyRemote -> "Wi-Fi nơi khác (${localNet?.subnetPrefix}.x) • Chế độ Từ xa"
+                                    isSameSubnetAway -> "Wi-Fi nơi khác (trùng ${localNet?.subnetPrefix}.x) • Chưa bật TS"
                                     isAwayFromHome && hasAnyRemote -> "Chế độ Từ xa (4G/5G) • ${enabledCameras.size} cam"
                                     isAwayFromHome -> "Ngoài mạng nhà (4G/5G) • Chưa bật Từ xa"
                                     else -> "${localNet?.deviceIp ?: "LAN"} • ${enabledCameras.size}/${CameraLimits.MAX_CAMERAS} cam"
@@ -347,6 +381,13 @@ fun LiveViewScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    TailscaleQuickPill(
+                        tailscaleStatus = tailscaleStatus,
+                        usingTailscaleNow = usingTailscaleNow,
+                        isAwayFromHome = isAwayFromHome,
+                        compact = false,
+                        onClick = { handleTailscalePillClick() }
+                    )
                     HeaderPillIconButton(
                         icon = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                         contentDescription = "Đổi giao diện Sáng/Tối",
@@ -467,10 +508,13 @@ fun LiveViewScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = if (tailscaleStatus.state == EmbeddedTailscaleState.STARTING) {
-                            "Đang tự động kết nối Tailscale tích hợp về nhà..."
-                        } else {
-                            "Đang ở ngoài mạng nhà (4G/5G). Bật Tailscale tích hợp để xem camera ngay!"
+                        text = when {
+                            tailscaleStatus.state == EmbeddedTailscaleState.STARTING ->
+                                "Đang tự động kết nối Tailscale tích hợp về nhà..."
+                            isSameSubnetAway ->
+                                "Phát hiện Wi-Fi nơi khác (trùng dải ${localNet?.subnetPrefix ?: settings.homeSubnetPrefix}.x). Bật Tailscale tích hợp để xem camera ngay!"
+                            else ->
+                                "Đang ở ngoài mạng nhà (4G/5G/Wi-Fi khác). Bật Tailscale tích hợp để xem camera ngay!"
                         },
                         fontSize = 11.sp,
                         color = colors.onSurface,
@@ -634,6 +678,51 @@ fun LiveViewScreen(
                     Icon(Icons.Default.ChevronRight, contentDescription = "Trang sau")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TailscaleQuickPill(
+    tailscaleStatus: TailscaleStatus,
+    usingTailscaleNow: Boolean,
+    isAwayFromHome: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val (label, accent, active) = when {
+        usingTailscaleNow -> Triple("TS", LiveGreen, true)
+        tailscaleStatus.state == EmbeddedTailscaleState.STARTING -> Triple("TS…", colors.primary, true)
+        tailscaleStatus.state == EmbeddedTailscaleState.NEEDS_LOGIN -> Triple("TS!", ImouAmber, true)
+        tailscaleStatus.state == EmbeddedTailscaleState.ERROR -> Triple("TS!", AlertRed, true)
+        isAwayFromHome -> Triple("TS", ImouAmber, false)
+        else -> Triple("LAN", colors.onSurfaceVariant, false)
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) accent.copy(alpha = 0.18f) else colors.surfaceVariant,
+        border = BorderStroke(1.dp, if (active || isAwayFromHome) accent.copy(alpha = 0.7f) else colors.outline),
+        modifier = Modifier.height(if (compact) 30.dp else 36.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 7.dp else 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(if (active) accent else colors.onSurfaceVariant.copy(alpha = 0.5f), CircleShape)
+            )
+            Text(
+                text = label,
+                color = if (active || isAwayFromHome) accent else colors.onSurface,
+                fontSize = if (compact) 10.sp else 11.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
         }
     }
 }

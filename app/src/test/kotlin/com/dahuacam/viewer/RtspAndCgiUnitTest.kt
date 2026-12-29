@@ -12,6 +12,7 @@ import com.dahuacam.viewer.model.GridLayoutMode
 import com.dahuacam.viewer.model.RemoteAccessMode
 import com.dahuacam.viewer.network.AppUpdaterClient
 import com.dahuacam.viewer.network.DirectCameraClient
+import com.dahuacam.viewer.network.LanScanner
 import com.dahuacam.viewer.network.TailscaleTunnelManager
 import com.dahuacam.viewer.network.TwoWayAudioManager
 import com.dahuacam.viewer.ui.components.RtspLoadControlFactory
@@ -245,5 +246,52 @@ class RtspAndCgiUnitTest {
         } finally {
             TailscaleTunnelManager.clearTestOverrides()
         }
+    }
+
+    @Test
+    fun sameSubnetAwayWifi_isDetectedAutomaticallyWhenHomeCamerasUnreachable() {
+        // 1. At home on 192.168.1.x with cameras reachable -> NOT away
+        val atHome = LanScanner.evaluateAwayStatus(
+            subnetMatchesHome = true,
+            hasExternalVpn = false,
+            isCellularOnly = false,
+            hasLanInfo = true,
+            hasConfiguredCameras = true,
+            homeCameraLanReachable = true
+        )
+        assertEquals(false to false, atHome)
+
+        // 2. Office/cafe Wi-Fi sharing 192.168.1.x with home cameras unreachable -> AWAY + sameSubnetAway!
+        val officeSameSubnet = LanScanner.evaluateAwayStatus(
+            subnetMatchesHome = true,
+            hasExternalVpn = false,
+            isCellularOnly = false,
+            hasLanInfo = true,
+            hasConfiguredCameras = true,
+            homeCameraLanReachable = false
+        )
+        assertEquals(true to true, officeSameSubnet)
+
+        // 3. Different subnet Wi-Fi (e.g. 192.168.0.x) -> AWAY, not sameSubnetAway
+        val diffSubnet = LanScanner.evaluateAwayStatus(
+            subnetMatchesHome = false,
+            hasExternalVpn = false,
+            isCellularOnly = false,
+            hasLanInfo = true,
+            hasConfiguredCameras = true,
+            homeCameraLanReachable = false
+        )
+        assertEquals(true to false, diffSubnet)
+
+        // 4. Cellular 4G/5G -> AWAY
+        val cellular = LanScanner.evaluateAwayStatus(
+            subnetMatchesHome = false,
+            hasExternalVpn = false,
+            isCellularOnly = true,
+            hasLanInfo = false,
+            hasConfiguredCameras = true,
+            homeCameraLanReachable = false
+        )
+        assertEquals(true to false, cellular)
     }
 }

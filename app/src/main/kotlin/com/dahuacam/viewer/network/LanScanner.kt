@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import com.dahuacam.viewer.logging.AppLogger
 import com.dahuacam.viewer.model.CameraBrand
+import com.dahuacam.viewer.model.CameraChannel
 import com.dahuacam.viewer.model.DiscoveredDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -70,6 +71,66 @@ object LanScanner {
             } else null
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Pure decision helper for whether the device is away from home,
+     * including disambiguating office/cafe Wi-Fi networks that share the same
+     * 192.168.1.x subnet as the home Viettel/FPT/VNPT modem.
+     *
+     * Returns Pair(isAwayFromHome, isSameSubnetAway).
+     */
+    fun evaluateAwayStatus(
+        subnetMatchesHome: Boolean,
+        hasExternalVpn: Boolean,
+        isCellularOnly: Boolean,
+        hasLanInfo: Boolean,
+        hasConfiguredCameras: Boolean,
+        homeCameraLanReachable: Boolean
+    ): Pair<Boolean, Boolean> {
+        if (hasExternalVpn) return false to false
+        if (isCellularOnly || !hasLanInfo) return true to false
+        if (!subnetMatchesHome) return true to false
+        if (hasConfiguredCameras && !homeCameraLanReachable) {
+            return true to true
+        }
+        return false to false
+    }
+
+    /**
+     * Quickly probes up to 4 real configured cameras on local Wi-Fi/LAN in parallel
+     * (850ms timeout) to verify whether a 192.168.1.x Wi-Fi is actually the user's home Wi-Fi
+     * rather than an office/cafe Wi-Fi sharing the same subnet prefix.
+     */
+    suspend fun isHomeCameraLanReachable(
+        cameras: List<CameraChannel>,
+        timeoutMs: Int = 850
+    ): Boolean = withContext(Dispatchers.IO) {
+        val targets = cameras
+            .filter {
+                it.enabled &&
+                    it.password.isNotBlank() &&
+                    it.ip.trim().count { c -> c == '.' } == 3 &&
+                    !it.ip.contains("xxx", ignoreCase = true)
+            }
+            .take(4)
+        if (targets.isEmpty()) return@withContext true
+
+        coroutineScope {
+            val checks = targets.map { cam ->
+                async {
+                    val ip = cam.ip.trim()
+                    val port = cam.rtspPort.coerceIn(1, 65535)
+                    runCatching {
+                        Socket().use { s ->
+                            s.connect(InetSocketAddress(ip, port), timeoutMs)
+                            true
+                        }
+                    }.getOrDefault(false)
+                }
+            }
+            checks.awaitAll().any { it }
         }
     }
 

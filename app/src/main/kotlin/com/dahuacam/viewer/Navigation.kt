@@ -62,6 +62,7 @@ fun MainNavigation(
     val settings by vm.settings.collectAsState()
     val localNet by vm.localNetInfo.collectAsState()
     val isAwayFromHome by vm.isOnCellularOrAway.collectAsState()
+    val isSameSubnetAway by vm.isSameSubnetAway.collectAsState()
     val cameras by vm.cameras.collectAsState()
     val isScanningLan by vm.isScanningLan.collectAsState()
     val scanProgress by vm.scanProgress.collectAsState()
@@ -183,6 +184,7 @@ fun MainNavigation(
                         isDarkTheme = isDarkTheme,
                         localNet = localNet,
                         isAwayFromHome = isAwayFromHome,
+                        isSameSubnetAway = isSameSubnetAway,
                         tailscaleStatus = tailscaleStatus,
                         cameras = cameras,
                         refreshNonce = streamRefreshNonce,
@@ -190,6 +192,7 @@ fun MainNavigation(
                         onToggleTheme = { vm.toggleQuickLightDark(isDarkTheme) },
                         onChangeGridLayout = vm::setGridLayoutMode,
                         onToggleEmbeddedTailscale = vm::setEmbeddedTailscaleEnabled,
+                        onQuickTailscalePillTap = vm::onQuickTailscaleModeToggle,
                         onOpenScanner = { currentTab = MainTab.SCANNER },
                         onOpenSettings = { currentTab = MainTab.SETTINGS },
                         onOpenSingleCamera = { cam -> focusedCameraId = cam.id }
@@ -231,6 +234,7 @@ fun MainNavigation(
                         settings = settings,
                         localNet = localNet,
                         isAwayFromHome = isAwayFromHome,
+                        isSameSubnetAway = isSameSubnetAway,
                         tailscaleStatus = tailscaleStatus,
                         isProbingTailscale = isProbingTailscale,
                         updateState = updateState,

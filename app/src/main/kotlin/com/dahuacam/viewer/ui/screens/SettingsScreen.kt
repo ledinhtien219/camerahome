@@ -92,6 +92,7 @@ fun SettingsScreen(
     settings: AppSettings,
     localNet: LanScanner.LocalNetworkInfo?,
     isAwayFromHome: Boolean,
+    isSameSubnetAway: Boolean,
     tailscaleStatus: TailscaleStatus,
     isProbingTailscale: Boolean,
     updateState: UpdateUiState,
@@ -318,8 +319,8 @@ fun SettingsScreen(
                     )
 
                     SettingToggleRow(
-                        title = "Chỉ tự bật khi ra ngoài (4G/5G)",
-                        subtitle = "Ở nhà dùng Wi-Fi trực tiếp (độ trễ thấp), ra ngoài tự chạy Tailscale",
+                        title = "Tự bật khi ra ngoài (4G/5G & Wi-Fi nơi khác)",
+                        subtitle = "Ở nhà dùng Wi-Fi trực tiếp; ra ngoài hoặc bắt Wi-Fi khác (kể cả trùng dải 192.168.1.x) tự chạy Tailscale",
                         checked = settings.embeddedTailscaleAutoAway,
                         onCheckedChange = { onUpdateSettings(settings.copy(embeddedTailscaleAutoAway = it)) }
                     )
@@ -726,6 +727,7 @@ fun SettingsScreen(
                         text = when {
                             tailscaleStatus.isConnected -> "Trạng thái: Tailscale tích hợp ĐÃ KẾT NỐI (${tailscaleStatus.selfIp}) — Xem được mọi IP 192.168.1.x từ xa!"
                             localNet?.hasVpnTunnel == true -> "Trạng thái: Đã bật VPN ngoài (Tailscale/WireGuard) — Xem được mọi IP 192.168.1.x từ xa!"
+                            isSameSubnetAway -> "Trạng thái: Đang ở Wi-Fi nơi khác (trùng dải ${localNet?.subnetPrefix ?: settings.homeSubnetPrefix}.x nhưng không thấy camera nhà) -> Tự chuyển Từ xa!"
                             isAwayFromHome -> "Trạng thái: Đang ở ngoài mạng nhà (4G/5G hoặc Wi-Fi khác)."
                             else -> "Trạng thái: Đang ở mạng Wi-Fi nhà (${localNet?.deviceIp ?: "LAN"})."
                         },

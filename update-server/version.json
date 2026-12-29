@@ -1,7 +1,7 @@
 {
-  "versionCode": 12,
-  "versionName": "2.7.0",
-  "apkUrl": "https://github.com/ledinhtien219/camerahome/releases/download/v2.7.0/CamLANViewer-v2.7.0.apk",
-  "changelog": "• Tích hợp trực tiếp lõi Tailscale (tsnet) ngay bên trong app — điện thoại KHÔNG cần cài app Tailscale rời.\n• Xem 4G/5G từ xa kèm xoay PTZ và đàm thoại 2 chiều xuyên qua đường hầm nội bộ.\n• Tự động nhận diện chuyển mạng Wi-Fi / 4G-5G và tự bật Tailscale khi ra ngoài.\n• Thêm nút Kiểm tra kết nối về nhà (hiển thị Subnet Router & độ trễ ms).",
+  "versionCode": 13,
+  "versionName": "2.7.1",
+  "apkUrl": "https://github.com/ledinhtien219/camerahome/releases/download/v2.7.1/CamLANViewer-v2.7.1.apk",
+  "changelog": "• Tự động phát hiện Wi-Fi nơi khác trùng dải 192.168.1.x (quán cafe / công ty) trong <1 giây và tự chuyển sang Tailscale tích hợp.\n• Thêm nút chuyển nhanh TS / LAN 1 chạm ngay trên thanh đầu màn hình Trực tiếp (cả màn hình dọc & ngang).",
   "mandatory": false
 }

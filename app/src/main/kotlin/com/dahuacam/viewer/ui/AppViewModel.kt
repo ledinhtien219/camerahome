@@ -10,13 +10,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dahuacam.viewer.BuildConfig
 import com.dahuacam.viewer.data.ConfigRepository
+import com.dahuacam.viewer.logging.AppLogger
 import com.dahuacam.viewer.model.AppSettings
 import com.dahuacam.viewer.model.AppThemeMode
 import com.dahuacam.viewer.model.CameraBrand
 import com.dahuacam.viewer.model.CameraChannel
 import com.dahuacam.viewer.model.CameraLimits
 import com.dahuacam.viewer.model.DiscoveredDevice
+import com.dahuacam.viewer.model.EmbeddedTailscaleState
 import com.dahuacam.viewer.model.GridLayoutMode
+import com.dahuacam.viewer.model.RemoteAccessMode
 import com.dahuacam.viewer.model.RtspTestResult
 import com.dahuacam.viewer.model.TailscaleStatus
 import com.dahuacam.viewer.model.UpdateReleaseInfo
@@ -29,6 +32,7 @@ import com.dahuacam.viewer.network.TalkbackState
 import com.dahuacam.viewer.network.TwoWayAudioManager
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +57,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isOnCellularOrAway = MutableStateFlow(false)
     val isOnCellularOrAway: StateFlow<Boolean> = _isOnCellularOrAway.asStateFlow()
+
+    private val _isSameSubnetAway = MutableStateFlow(false)
+    val isSameSubnetAway: StateFlow<Boolean> = _isSameSubnetAway.asStateFlow()
+
+    private var networkProbeJob: Job? = null
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
@@ -107,44 +116,109 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLocalNetworkInfo() {
         val detected = LanScanner.detectLocalNetwork()
-        val prevAway = _isOnCellularOrAway.value
-        val away = computeIsAwayFromHome(detected, _settings.value.homeSubnetPrefix)
         _localNetInfo.value = detected
-        _isOnCellularOrAway.value = away
-
         TailscaleTunnelManager.refreshDns(getApplication())
 
-        val curSettings = _settings.value
-        if (curSettings.embeddedTailscaleEnabled &&
-            (away || !curSettings.embeddedTailscaleAutoAway) &&
-            !TailscaleTunnelManager.isConnected
-        ) {
-            TailscaleTunnelManager.start(
-                context = getApplication(),
-                hostname = curSettings.embeddedTailscaleHostname,
-                authKey = curSettings.embeddedTailscaleAuthKey
+        networkProbeJob?.cancel()
+        networkProbeJob = viewModelScope.launch {
+            val curSettings = _settings.value
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val hasCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+            val isCellularOnly = hasCellular && !hasWifi
+            val homeSubnet = curSettings.homeSubnetPrefix.trim()
+            val subnetMatchesHome = detected != null && (
+                homeSubnet.isBlank() ||
+                    detected.subnetPrefix.isBlank() ||
+                    detected.subnetPrefix == homeSubnet
+                )
+
+            val realCameras = if (curSettings.demoMode) {
+                emptyList()
+            } else {
+                _cameras.value.filter {
+                    it.enabled &&
+                        it.password.isNotBlank() &&
+                        it.ip.trim().count { c -> c == '.' } == 3 &&
+                        !it.ip.contains("xxx", ignoreCase = true)
+                }
+            }
+
+            // If phone is on Wi-Fi sharing the same 192.168.1.x subnet, verify within 850ms
+            // whether any real home camera is reachable on LAN (catches office/cafe 192.168.1.x Wi-Fi!)
+            val homeLanReachable = if (
+                detected?.hasVpnTunnel != true &&
+                !isCellularOnly &&
+                detected != null &&
+                subnetMatchesHome &&
+                realCameras.isNotEmpty()
+            ) {
+                LanScanner.isHomeCameraLanReachable(realCameras, timeoutMs = 850)
+            } else {
+                true
+            }
+
+            val (away, sameSubnetAway) = LanScanner.evaluateAwayStatus(
+                subnetMatchesHome = subnetMatchesHome,
+                hasExternalVpn = detected?.hasVpnTunnel == true,
+                isCellularOnly = isCellularOnly,
+                hasLanInfo = detected != null,
+                hasConfiguredCameras = realCameras.isNotEmpty(),
+                homeCameraLanReachable = homeLanReachable
             )
-        }
-        if (prevAway != away) {
-            _streamRefreshNonce.value += 1
+
+            val prevAway = _isOnCellularOrAway.value
+            val prevSameSubnetAway = _isSameSubnetAway.value
+            _isOnCellularOrAway.value = away
+            _isSameSubnetAway.value = sameSubnetAway
+
+            if (sameSubnetAway && !prevSameSubnetAway) {
+                AppLogger.i(
+                    "NETWORK",
+                    "Phát hiện Wi-Fi nơi khác trùng dải ${detected?.subnetPrefix ?: homeSubnet}.x (không thấy camera LAN) -> tự chuyển sang chế độ Từ xa!"
+                )
+            }
+
+            if (curSettings.embeddedTailscaleEnabled &&
+                (away || !curSettings.embeddedTailscaleAutoAway) &&
+                !TailscaleTunnelManager.isConnected
+            ) {
+                TailscaleTunnelManager.start(
+                    context = getApplication(),
+                    hostname = curSettings.embeddedTailscaleHostname,
+                    authKey = curSettings.embeddedTailscaleAuthKey
+                )
+            }
+
+            if (prevAway != away || prevSameSubnetAway != sameSubnetAway) {
+                _streamRefreshNonce.value += 1
+            }
         }
     }
 
-    private fun computeIsAwayFromHome(
-        net: LanScanner.LocalNetworkInfo?,
-        homeSubnet: String
-    ): Boolean {
-        if (net?.hasVpnTunnel == true) return false
-        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        val hasCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        if (hasCellular && !hasWifi) return true
-        if (net == null) return true
-        if (homeSubnet.isNotBlank() && net.subnetPrefix.isNotBlank() && net.subnetPrefix != homeSubnet) {
-            return true
+    fun onQuickTailscaleModeToggle() {
+        val current = _settings.value
+        val ts = tailscaleStatus.value
+        if (!ts.isConnected) {
+            if (ts.state == EmbeddedTailscaleState.STOPPED || ts.state == EmbeddedTailscaleState.ERROR) {
+                setEmbeddedTailscaleEnabled(true)
+            } else {
+                _snackbarMessage.value = ts.message
+            }
+            return
         }
-        return false
+        val usingNow = TailscaleTunnelManager.shouldUseTunnel(current, _isOnCellularOrAway.value)
+        if (!usingNow) {
+            updateSettings(current.copy(remoteAccessMode = RemoteAccessMode.REMOTE_ONLY))
+            _snackbarMessage.value = "Đã chuyển sang chạy qua Tailscale tích hợp (Từ xa)."
+        } else if (current.remoteAccessMode == RemoteAccessMode.REMOTE_ONLY) {
+            updateSettings(current.copy(remoteAccessMode = RemoteAccessMode.AUTO))
+            _snackbarMessage.value = "Đã chuyển về Tự động (LAN khi ở nhà / Tailscale khi ra ngoài)."
+        } else {
+            // Currently AUTO + away + connected -> keep connected, just inform
+            _snackbarMessage.value = "Đang xem qua Tailscale tích hợp (${ts.selfIp.ifBlank { "OK" }})."
+        }
     }
 
     init {
