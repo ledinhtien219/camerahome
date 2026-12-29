@@ -8,6 +8,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.util.Base64
 import com.dahuacam.viewer.logging.AppLogger
+import com.dahuacam.viewer.model.AppSettings
 import com.dahuacam.viewer.model.CameraBrand
 import com.dahuacam.viewer.model.CameraChannel
 import kotlinx.coroutines.CancellationException
@@ -54,7 +55,12 @@ class TwoWayAudioManager {
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
 
-    fun startTalk(camera: CameraChannel, demoMode: Boolean) {
+    fun startTalk(
+        camera: CameraChannel,
+        demoMode: Boolean,
+        settings: AppSettings? = null,
+        isAwayFromHome: Boolean = false
+    ) {
         stopTalk()
         if (demoMode) {
             _state.value = TalkbackState.Active("Demo Mic")
@@ -75,7 +81,7 @@ class TwoWayAudioManager {
         activeJob = scope.launch {
             try {
                 // Attempt 1: Standard ONVIF RTSP Backchannel (works on Imou & ONVIF-enabled Ezviz/IP cams)
-                val rtspSession = negotiateRtspBackchannel(camera)
+                val rtspSession = negotiateRtspBackchannel(camera, settings, isAwayFromHome)
                 if (rtspSession != null) {
                     AppLogger.i("AUDIO", "Đàm thoại ONVIF RTSP Backchannel kết nối OK tới $ip (payload=${rtspSession.payloadType})")
                     _state.value = TalkbackState.Active("ONVIF Backchannel (${if (rtspSession.payloadType == 0) "PCMU" else "PCMA"})")
@@ -85,7 +91,7 @@ class TwoWayAudioManager {
 
                 // Attempt 2: Dahua / Imou HTTP Talkback CGI
                 if (camera.brand == CameraBrand.IMOU) {
-                    val cgiSocket = openDahuaHttpAudioStream(camera)
+                    val cgiSocket = openDahuaHttpAudioStream(camera, settings, isAwayFromHome)
                     if (cgiSocket != null) {
                         AppLogger.i("AUDIO", "Đàm thoại Imou HTTP Talkback kết nối OK tới $ip")
                         _state.value = TalkbackState.Active("Imou Audio CGI")
@@ -208,9 +214,14 @@ class TwoWayAudioManager {
         return null
     }
 
-    private fun negotiateRtspBackchannel(camera: CameraChannel): BackchannelSession? {
-        val ip = camera.ip.trim()
-        val port = camera.rtspPort.coerceIn(1, 65535)
+    private fun negotiateRtspBackchannel(
+        camera: CameraChannel,
+        settings: AppSettings?,
+        isAwayFromHome: Boolean
+    ): BackchannelSession? {
+        val rawIp = camera.ip.trim()
+        val rawPort = camera.rtspPort.coerceIn(1, 65535)
+        val (ip, port) = TailscaleTunnelManager.resolveEndpoint(rawIp, rawPort, settings, isAwayFromHome)
         val path = camera.mainRtspPath.trim().ifEmpty { camera.brand.defaultMainPath }
         val cleanPath = if (path.startsWith("/")) path else "/$path"
         val baseUri = "rtsp://$ip:$port$cleanPath"
@@ -351,9 +362,14 @@ class TwoWayAudioManager {
         }
     }
 
-    private fun openDahuaHttpAudioStream(camera: CameraChannel): Socket? {
-        val ip = camera.ip.trim()
-        val port = camera.httpPort.coerceIn(1, 65535)
+    private fun openDahuaHttpAudioStream(
+        camera: CameraChannel,
+        settings: AppSettings?,
+        isAwayFromHome: Boolean
+    ): Socket? {
+        val rawIp = camera.ip.trim()
+        val rawPort = camera.httpPort.coerceIn(1, 65535)
+        val (ip, port) = TailscaleTunnelManager.resolveEndpoint(rawIp, rawPort, settings, isAwayFromHome)
         val path = "/cgi-bin/audio.cgi?action=postAudio&httptype=singlepart&channel=1"
         val user = camera.username.trim().ifBlank { "admin" }
         val pass = camera.password.trim()

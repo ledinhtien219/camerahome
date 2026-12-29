@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,11 +18,13 @@ import com.dahuacam.viewer.model.CameraLimits
 import com.dahuacam.viewer.model.DiscoveredDevice
 import com.dahuacam.viewer.model.GridLayoutMode
 import com.dahuacam.viewer.model.RtspTestResult
+import com.dahuacam.viewer.model.TailscaleStatus
 import com.dahuacam.viewer.model.UpdateReleaseInfo
 import com.dahuacam.viewer.model.UpdateUiState
 import com.dahuacam.viewer.network.AppUpdaterClient
 import com.dahuacam.viewer.network.DirectCameraClient
 import com.dahuacam.viewer.network.LanScanner
+import com.dahuacam.viewer.network.TailscaleTunnelManager
 import com.dahuacam.viewer.network.TalkbackState
 import com.dahuacam.viewer.network.TwoWayAudioManager
 import java.io.File
@@ -41,6 +44,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val talkbackState: StateFlow<TalkbackState> = twoWayAudio.state
     val micLevel: StateFlow<Float> = twoWayAudio.micLevel
+    val tailscaleStatus: StateFlow<TailscaleStatus> = TailscaleTunnelManager.status
+
+    private val _isProbingTailscale = MutableStateFlow(false)
+    val isProbingTailscale: StateFlow<Boolean> = _isProbingTailscale.asStateFlow()
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val _isOnCellularOrAway = MutableStateFlow(false)
     val isOnCellularOrAway: StateFlow<Boolean> = _isOnCellularOrAway.asStateFlow()
@@ -98,8 +107,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLocalNetworkInfo() {
         val detected = LanScanner.detectLocalNetwork()
+        val prevAway = _isOnCellularOrAway.value
+        val away = computeIsAwayFromHome(detected, _settings.value.homeSubnetPrefix)
         _localNetInfo.value = detected
-        _isOnCellularOrAway.value = computeIsAwayFromHome(detected, _settings.value.homeSubnetPrefix)
+        _isOnCellularOrAway.value = away
+
+        TailscaleTunnelManager.refreshDns(getApplication())
+
+        val curSettings = _settings.value
+        if (curSettings.embeddedTailscaleEnabled &&
+            (away || !curSettings.embeddedTailscaleAutoAway) &&
+            !TailscaleTunnelManager.isConnected
+        ) {
+            TailscaleTunnelManager.start(
+                context = getApplication(),
+                hostname = curSettings.embeddedTailscaleHostname,
+                authKey = curSettings.embeddedTailscaleAuthKey
+            )
+        }
+        if (prevAway != away) {
+            _streamRefreshNonce.value += 1
+        }
     }
 
     private fun computeIsAwayFromHome(
@@ -120,16 +148,141 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        TailscaleTunnelManager.setOnConnectedListener {
+            _streamRefreshNonce.value += 1
+        }
+        registerNetworkMonitor()
         refreshLocalNetworkInfo()
     }
 
+    private fun registerNetworkMonitor() {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                viewModelScope.launch { refreshLocalNetworkInfo() }
+            }
+
+            override fun onLost(network: Network) {
+                viewModelScope.launch { refreshLocalNetworkInfo() }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                viewModelScope.launch { refreshLocalNetworkInfo() }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
     override fun onCleared() {
+        TailscaleTunnelManager.setOnConnectedListener(null)
+        networkCallback?.let { cb ->
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         twoWayAudio.stopTalk()
         super.onCleared()
     }
 
+    fun setEmbeddedTailscaleEnabled(enabled: Boolean) {
+        val updated = _settings.value.copy(embeddedTailscaleEnabled = enabled)
+        _settings.value = updated
+        repo.saveSettings(updated)
+        if (enabled) {
+            TailscaleTunnelManager.start(
+                context = getApplication(),
+                hostname = updated.embeddedTailscaleHostname,
+                authKey = updated.embeddedTailscaleAuthKey
+            )
+            _snackbarMessage.value = "Đang bật Tailscale tích hợp trong app..."
+        } else {
+            TailscaleTunnelManager.stop()
+            _streamRefreshNonce.value += 1
+            _snackbarMessage.value = "Đã tắt Tailscale tích hợp."
+        }
+    }
+
+    fun startEmbeddedTailscaleNow(authKeyOverride: String? = null) {
+        val current = _settings.value
+        val key = (authKeyOverride ?: current.embeddedTailscaleAuthKey).trim()
+        val updated = current.copy(
+            embeddedTailscaleEnabled = true,
+            embeddedTailscaleAuthKey = key
+        )
+        _settings.value = updated
+        repo.saveSettings(updated)
+        TailscaleTunnelManager.start(
+            context = getApplication(),
+            hostname = updated.embeddedTailscaleHostname,
+            authKey = key
+        )
+    }
+
+    fun requestTailscaleInteractiveLogin() {
+        viewModelScope.launch {
+            val current = _settings.value
+            if (!current.embeddedTailscaleEnabled) {
+                val updated = current.copy(embeddedTailscaleEnabled = true)
+                _settings.value = updated
+                repo.saveSettings(updated)
+            }
+            if (tailscaleStatus.value.state == com.dahuacam.viewer.model.EmbeddedTailscaleState.STOPPED ||
+                tailscaleStatus.value.state == com.dahuacam.viewer.model.EmbeddedTailscaleState.ERROR
+            ) {
+                TailscaleTunnelManager.start(
+                    context = getApplication(),
+                    hostname = _settings.value.embeddedTailscaleHostname,
+                    authKey = _settings.value.embeddedTailscaleAuthKey
+                )
+            } else {
+                TailscaleTunnelManager.requestLogin()
+            }
+        }
+    }
+
+    fun logoutEmbeddedTailscale() {
+        viewModelScope.launch {
+            val updated = _settings.value.copy(
+                embeddedTailscaleEnabled = false,
+                embeddedTailscaleAuthKey = ""
+            )
+            _settings.value = updated
+            repo.saveSettings(updated)
+            TailscaleTunnelManager.logout(getApplication())
+            _streamRefreshNonce.value += 1
+            _snackbarMessage.value = "Đã đăng xuất tài khoản Tailscale tích hợp."
+        }
+    }
+
+    fun probeTailscaleHome() {
+        if (_isProbingTailscale.value) return
+        viewModelScope.launch {
+            _isProbingTailscale.value = true
+            try {
+                TailscaleTunnelManager.refreshPeersSummary()
+                val firstCam = _cameras.value.firstOrNull { it.enabled && it.ip.isNotBlank() }
+                if (firstCam != null) {
+                    val msg = TailscaleTunnelManager.probeTarget(firstCam.ip, firstCam.rtspPort)
+                    _snackbarMessage.value = msg
+                } else {
+                    _snackbarMessage.value = "Đã làm mới danh sách thiết bị Tailscale."
+                }
+            } finally {
+                _isProbingTailscale.value = false
+            }
+        }
+    }
+
     fun startTalkback(camera: CameraChannel) {
-        twoWayAudio.startTalk(camera, _settings.value.demoMode)
+        twoWayAudio.startTalk(
+            camera = camera,
+            demoMode = _settings.value.demoMode,
+            settings = _settings.value,
+            isAwayFromHome = _isOnCellularOrAway.value
+        )
     }
 
     fun stopTalkback() {
@@ -213,7 +366,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isTestingCamera.value = true
             _rtspTestResult.value = null
-            val res = cameraClient.testAndResolveRtsp(camera)
+            val res = cameraClient.testAndResolveRtsp(
+                camera = camera,
+                settings = _settings.value,
+                isAwayFromHome = _isOnCellularOrAway.value
+            )
             _rtspTestResult.value = res
             _isTestingCamera.value = false
             if (res.success) {
@@ -387,7 +544,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val res = cameraClient.sendDirectPtz(camera, code, start)
+            val res = cameraClient.sendDirectPtz(
+                camera = camera,
+                direction = code,
+                start = start,
+                settings = _settings.value,
+                isAwayFromHome = _isOnCellularOrAway.value
+            )
             if (res.isFailure && start) {
                 _snackbarMessage.value = res.exceptionOrNull()?.message ?: "Camera không hỗ trợ xoay PTZ qua LAN."
             }

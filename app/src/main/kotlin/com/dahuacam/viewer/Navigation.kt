@@ -75,6 +75,8 @@ fun MainNavigation(
     val showUpdateDialog by vm.showUpdateDialog.collectAsState()
     val talkbackState by vm.talkbackState.collectAsState()
     val micLevel by vm.micLevel.collectAsState()
+    val tailscaleStatus by vm.tailscaleStatus.collectAsState()
+    val isProbingTailscale by vm.isProbingTailscale.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -181,11 +183,13 @@ fun MainNavigation(
                         isDarkTheme = isDarkTheme,
                         localNet = localNet,
                         isAwayFromHome = isAwayFromHome,
+                        tailscaleStatus = tailscaleStatus,
                         cameras = cameras,
                         refreshNonce = streamRefreshNonce,
                         onRefreshAll = vm::refreshStreams,
                         onToggleTheme = { vm.toggleQuickLightDark(isDarkTheme) },
                         onChangeGridLayout = vm::setGridLayoutMode,
+                        onToggleEmbeddedTailscale = vm::setEmbeddedTailscaleEnabled,
                         onOpenScanner = { currentTab = MainTab.SCANNER },
                         onOpenSettings = { currentTab = MainTab.SETTINGS },
                         onOpenSingleCamera = { cam -> focusedCameraId = cam.id }
@@ -227,9 +231,16 @@ fun MainNavigation(
                         settings = settings,
                         localNet = localNet,
                         isAwayFromHome = isAwayFromHome,
+                        tailscaleStatus = tailscaleStatus,
+                        isProbingTailscale = isProbingTailscale,
                         updateState = updateState,
                         onUpdateSettings = vm::updateSettings,
                         onRefreshNetwork = vm::refreshLocalNetworkInfo,
+                        onToggleEmbeddedTailscale = vm::setEmbeddedTailscaleEnabled,
+                        onStartTailscaleWithKey = vm::startEmbeddedTailscaleNow,
+                        onRequestTailscaleLogin = vm::requestTailscaleInteractiveLogin,
+                        onLogoutTailscale = vm::logoutEmbeddedTailscale,
+                        onProbeTailscaleHome = vm::probeTailscaleHome,
                         onCheckForUpdate = { url -> vm.checkForUpdate(silent = false, overrideUrl = url) },
                         onDownloadUpdate = vm::downloadAndInstallUpdate,
                         onResetDefaults = vm::resetToDefaultCameras,

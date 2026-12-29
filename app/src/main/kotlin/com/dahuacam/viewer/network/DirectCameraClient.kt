@@ -2,6 +2,7 @@ package com.dahuacam.viewer.network
 
 import android.util.Base64
 import com.dahuacam.viewer.logging.AppLogger
+import com.dahuacam.viewer.model.AppSettings
 import com.dahuacam.viewer.model.CameraBrand
 import com.dahuacam.viewer.model.CameraChannel
 import com.dahuacam.viewer.model.RtspTestResult
@@ -35,12 +36,17 @@ class DirectCameraClient {
      * Tests direct RTSP DESCRIBE handshake (with Digest/Basic auth & automatic fresh-socket retry)
      * against the camera IP and automatically verifies BOTH Main & Sub RTSP paths for Imou / Ezviz / ONVIF.
      */
-    suspend fun testAndResolveRtsp(camera: CameraChannel): RtspTestResult = withContext(Dispatchers.IO) {
-        val ip = camera.ip.trim()
-        val port = camera.rtspPort.coerceIn(1, 65535)
-        if (ip.isBlank()) {
+    suspend fun testAndResolveRtsp(
+        camera: CameraChannel,
+        settings: AppSettings? = null,
+        isAwayFromHome: Boolean = false
+    ): RtspTestResult = withContext(Dispatchers.IO) {
+        val rawIp = camera.ip.trim()
+        val rawPort = camera.rtspPort.coerceIn(1, 65535)
+        if (rawIp.isBlank()) {
             return@withContext RtspTestResult(false, message = "Vui lòng nhập địa chỉ IP của camera.")
         }
+        val (ip, port) = TailscaleTunnelManager.resolveEndpoint(rawIp, rawPort, settings, isAwayFromHome)
 
         val portReachable = try {
             Socket().use { s ->
@@ -138,17 +144,19 @@ class DirectCameraClient {
     suspend fun sendDirectPtz(
         camera: CameraChannel,
         direction: String,
-        start: Boolean
+        start: Boolean,
+        settings: AppSettings? = null,
+        isAwayFromHome: Boolean = false
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val ip = camera.ip.trim()
         if (ip.isBlank()) return@withContext Result.failure(Exception("Chưa có IP camera."))
 
         if (camera.brand == CameraBrand.IMOU) {
-            val cgiResult = sendDahuaCameraPtzCgi(camera, direction, start)
+            val cgiResult = sendDahuaCameraPtzCgi(camera, direction, start, settings, isAwayFromHome)
             if (cgiResult.isSuccess) return@withContext cgiResult
         }
 
-        val onvifResult = sendOnvifSoapPtz(camera, direction, start)
+        val onvifResult = sendOnvifSoapPtz(camera, direction, start, settings, isAwayFromHome)
         if (onvifResult.isSuccess) return@withContext onvifResult
 
         val friendlyMsg = if (camera.brand == CameraBrand.EZVIZ) {
@@ -162,12 +170,19 @@ class DirectCameraClient {
     private fun sendDahuaCameraPtzCgi(
         camera: CameraChannel,
         code: String,
-        start: Boolean
+        start: Boolean,
+        settings: AppSettings? = null,
+        isAwayFromHome: Boolean = false
     ): Result<Unit> {
         val action = if (start) "start" else "stop"
-        val port = camera.httpPort.coerceIn(1, 65535)
+        val (host, port) = TailscaleTunnelManager.resolveEndpoint(
+            camera.ip.trim(),
+            camera.httpPort.coerceIn(1, 65535),
+            settings,
+            isAwayFromHome
+        )
         val path = "/cgi-bin/ptz.cgi?action=$action&channel=1&code=$code&arg1=0&arg2=3&arg3=0"
-        val url = "http://${camera.ip.trim()}:$port$path"
+        val url = "http://$host:$port$path"
         return try {
             val firstReq = Request.Builder().url(url).get().build()
             httpClient.newCall(firstReq).execute().use { firstResp ->
@@ -198,7 +213,9 @@ class DirectCameraClient {
     private fun sendOnvifSoapPtz(
         camera: CameraChannel,
         code: String,
-        start: Boolean
+        start: Boolean,
+        settings: AppSettings? = null,
+        isAwayFromHome: Boolean = false
     ): Result<Unit> {
         val (pan, tilt, zoom) = when (code) {
             "Left" -> Triple(-0.5f, 0f, 0f)
@@ -240,8 +257,9 @@ class DirectCameraClient {
 
         val candidatePorts = listOf(camera.httpPort.coerceIn(1, 65535), 80, 8899, 8000).distinct()
         val mediaType = "application/soap+xml; charset=utf-8".toMediaType()
-        for (port in candidatePorts) {
-            val url = "http://${camera.ip.trim()}:$port/onvif/ptz_service"
+        for (rawPort in candidatePorts) {
+            val (host, port) = TailscaleTunnelManager.resolveEndpoint(camera.ip.trim(), rawPort, settings, isAwayFromHome)
+            val url = "http://$host:$port/onvif/ptz_service"
             try {
                 val req = Request.Builder()
                     .url(url)

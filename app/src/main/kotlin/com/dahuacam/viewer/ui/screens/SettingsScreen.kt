@@ -1,8 +1,11 @@
 package com.dahuacam.viewer.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,17 +19,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,8 +48,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,7 +71,9 @@ import com.dahuacam.viewer.logging.AppLogger
 import com.dahuacam.viewer.logging.LogLevel
 import com.dahuacam.viewer.model.AppSettings
 import com.dahuacam.viewer.model.AppThemeMode
+import com.dahuacam.viewer.model.EmbeddedTailscaleState
 import com.dahuacam.viewer.model.RemoteAccessMode
+import com.dahuacam.viewer.model.TailscaleStatus
 import com.dahuacam.viewer.model.UpdateReleaseInfo
 import com.dahuacam.viewer.model.UpdateUiState
 import com.dahuacam.viewer.network.LanScanner
@@ -78,18 +92,29 @@ fun SettingsScreen(
     settings: AppSettings,
     localNet: LanScanner.LocalNetworkInfo?,
     isAwayFromHome: Boolean,
+    tailscaleStatus: TailscaleStatus,
+    isProbingTailscale: Boolean,
     updateState: UpdateUiState,
     onUpdateSettings: (AppSettings) -> Unit,
     onRefreshNetwork: () -> Unit,
+    onToggleEmbeddedTailscale: (Boolean) -> Unit,
+    onStartTailscaleWithKey: (String?) -> Unit,
+    onRequestTailscaleLogin: () -> Unit,
+    onLogoutTailscale: () -> Unit,
+    onProbeTailscaleHome: () -> Unit,
     onCheckForUpdate: (manifestUrl: String) -> Unit,
     onDownloadUpdate: (UpdateReleaseInfo) -> Unit,
     onResetDefaults: () -> Unit,
     onNotice: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var systemName by remember(settings.systemName) { mutableStateOf(settings.systemName) }
     var manifestUrl by remember(settings.updateManifestUrl) { mutableStateOf(settings.updateManifestUrl) }
     var remoteHost by remember(settings.remoteHost) { mutableStateOf(settings.remoteHost) }
     var homeSubnet by remember(settings.homeSubnetPrefix) { mutableStateOf(settings.homeSubnetPrefix) }
+    var tsHostname by remember(settings.embeddedTailscaleHostname) { mutableStateOf(settings.embeddedTailscaleHostname) }
+    var tsAuthKey by remember(settings.embeddedTailscaleAuthKey) { mutableStateOf(settings.embeddedTailscaleAuthKey) }
+    var showAdvancedTsAuthKey by remember { mutableStateOf(false) }
     var showLogViewer by remember { mutableStateOf(false) }
 
     val logEntries by AppLogger.entries.collectAsState()
@@ -208,6 +233,250 @@ fun SettingsScreen(
                     IconButton(onClick = onRefreshNetwork) {
                         Icon(Icons.Default.Refresh, contentDescription = "Làm mới mạng", tint = colors.primary)
                     }
+                }
+            }
+        }
+
+        // Embedded Tailscale (Built-in tsnet — No external Tailscale app required!)
+        item {
+            val tsAccent = when (tailscaleStatus.state) {
+                EmbeddedTailscaleState.CONNECTED -> LiveGreen
+                EmbeddedTailscaleState.STARTING -> colors.primary
+                EmbeddedTailscaleState.NEEDS_LOGIN -> ImouAmber
+                EmbeddedTailscaleState.ERROR -> AlertRed
+                EmbeddedTailscaleState.STOPPED -> colors.outline
+            }
+            val tsBadgeText = when (tailscaleStatus.state) {
+                EmbeddedTailscaleState.CONNECTED -> "ĐÃ KẾT NỐI"
+                EmbeddedTailscaleState.STARTING -> "ĐANG NỐI..."
+                EmbeddedTailscaleState.NEEDS_LOGIN -> "CHỜ ĐĂNG NHẬP"
+                EmbeddedTailscaleState.ERROR -> "LỖI"
+                EmbeddedTailscaleState.STOPPED -> "ĐANG TẮT"
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.2.dp, tsAccent.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Hub, contentDescription = null, tint = tsAccent, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Tailscale tích hợp sẵn",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = colors.onSurface
+                                )
+                                Text(
+                                    text = if (tailscaleStatus.selfIp.isNotBlank()) {
+                                        "IP Tailscale: ${tailscaleStatus.selfIp} • Không cần cài app rời"
+                                    } else {
+                                        "Xem 4G/5G trực tiếp không cần app Tailscale rời"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = if (tailscaleStatus.isConnected) LiveGreen else colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            color = tsAccent.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, tsAccent.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = tsBadgeText,
+                                color = tsAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = tailscaleStatus.message,
+                        fontSize = 11.sp,
+                        color = if (tailscaleStatus.state == EmbeddedTailscaleState.ERROR) AlertRed else colors.onSurfaceVariant
+                    )
+
+                    SettingToggleRow(
+                        title = "Bật Tailscale tích hợp trong CamLAN Viewer",
+                        subtitle = "Tự tạo đường hầm mã hóa về dải IP 192.168.1.x của nhà bạn",
+                        checked = settings.embeddedTailscaleEnabled,
+                        onCheckedChange = { onToggleEmbeddedTailscale(it) }
+                    )
+
+                    SettingToggleRow(
+                        title = "Chỉ tự bật khi ra ngoài (4G/5G)",
+                        subtitle = "Ở nhà dùng Wi-Fi trực tiếp (độ trễ thấp), ra ngoài tự chạy Tailscale",
+                        checked = settings.embeddedTailscaleAutoAway,
+                        onCheckedChange = { onUpdateSettings(settings.copy(embeddedTailscaleAutoAway = it)) }
+                    )
+
+                    // Interactive Browser Login Button when authentication is needed
+                    if (tailscaleStatus.state == EmbeddedTailscaleState.NEEDS_LOGIN || tailscaleStatus.authUrl.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                if (tailscaleStatus.authUrl.isNotBlank()) {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tailscaleStatus.authUrl)))
+                                    }.onFailure {
+                                        onNotice("Không mở được trình duyệt: ${it.localizedMessage}")
+                                    }
+                                } else {
+                                    onRequestTailscaleLogin()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (tailscaleStatus.authUrl.isNotBlank()) {
+                                    "Mở trình duyệt đăng nhập Tailscale"
+                                } else {
+                                    "Tạo link đăng nhập Tailscale"
+                                }
+                            )
+                        }
+                    }
+
+                    // Connected Controls: Probe Home Subnet Router + Logout
+                    if (tailscaleStatus.isConnected) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onProbeTailscaleHome,
+                                enabled = !isProbingTailscale,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (isProbingTailscale) {
+                                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = colors.onPrimary)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Đang kiểm tra...", fontSize = 12.sp)
+                                } else {
+                                    Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Kiểm tra về nhà", fontSize = 12.sp)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onLogoutTailscale,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = AlertRed, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Đăng xuất", fontSize = 12.sp, color = AlertRed)
+                            }
+                        }
+                    }
+
+                    if (tailscaleStatus.lastProbeResult.isNotBlank()) {
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = tailscaleStatus.lastProbeResult,
+                                fontSize = 11.sp,
+                                color = if (tailscaleStatus.lastProbeResult.startsWith("Kết nối OK")) LiveGreen else ImouAmber,
+                                modifier = Modifier.padding(10.dp),
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+
+                    if (tailscaleStatus.peersSummary.isNotBlank()) {
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = tailscaleStatus.peersSummary,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = colors.onSurface,
+                                modifier = Modifier.padding(10.dp),
+                                lineHeight = 14.sp
+                            )
+                        }
+                    }
+
+                    // Collapsible Auth Key / Device Name (optional power-user mode)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { showAdvancedTsAuthKey = !showAdvancedTsAuthKey }) {
+                            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (showAdvancedTsAuthKey) "Ẩn cài đặt nâng cao / Auth Key" else "Dùng Auth Key / Đổi tên thiết bị",
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (!tailscaleStatus.isConnected && settings.embeddedTailscaleEnabled) {
+                            TextButton(onClick = onLogoutTailscale) {
+                                Text("Đặt lại phiên", fontSize = 11.sp, color = AlertRed)
+                            }
+                        }
+                    }
+
+                    if (showAdvancedTsAuthKey) {
+                        OutlinedTextField(
+                            value = tsHostname,
+                            onValueChange = {
+                                tsHostname = it
+                                onUpdateSettings(settings.copy(embeddedTailscaleHostname = it.trim().ifBlank { "camlan-android" }))
+                            },
+                            label = { Text("Tên thiết bị trên Tailscale", fontSize = 11.sp) },
+                            placeholder = { Text("camlan-android", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = tsAuthKey,
+                            onValueChange = {
+                                tsAuthKey = it
+                                onUpdateSettings(settings.copy(embeddedTailscaleAuthKey = it.trim()))
+                            },
+                            label = { Text("Tailscale Auth Key (không bắt buộc)", fontSize = 11.sp) },
+                            placeholder = { Text("tskey-auth-...", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            onClick = { onStartTailscaleWithKey(tsAuthKey.trim()) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Kết nối ngay bằng Auth Key", fontSize = 12.sp)
+                        }
+                    }
+
+                    Text(
+                        text = "Lưu ý ở nhà: Cần 1 thiết bị trong mạng Wi-Fi nhà (PC / Android TV Box / Raspberry Pi) chạy Tailscale và bật Subnet Router chia sẻ 192.168.1.0/24. Trên điện thoại này KHÔNG cần cài thêm app Tailscale rời.",
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant,
+                        lineHeight = 15.sp
+                    )
                 }
             }
         }
@@ -455,13 +724,14 @@ fun SettingsScreen(
                     )
                     Text(
                         text = when {
-                            localNet?.hasVpnTunnel == true -> "Trạng thái: Đã bật VPN (Tailscale/WireGuard) — Xem được mọi IP 192.168.1.x từ xa!"
+                            tailscaleStatus.isConnected -> "Trạng thái: Tailscale tích hợp ĐÃ KẾT NỐI (${tailscaleStatus.selfIp}) — Xem được mọi IP 192.168.1.x từ xa!"
+                            localNet?.hasVpnTunnel == true -> "Trạng thái: Đã bật VPN ngoài (Tailscale/WireGuard) — Xem được mọi IP 192.168.1.x từ xa!"
                             isAwayFromHome -> "Trạng thái: Đang ở ngoài mạng nhà (4G/5G hoặc Wi-Fi khác)."
                             else -> "Trạng thái: Đang ở mạng Wi-Fi nhà (${localNet?.deviceIp ?: "LAN"})."
                         },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (localNet?.hasVpnTunnel == true || !isAwayFromHome) LiveGreen else ImouAmber
+                        color = if (tailscaleStatus.isConnected || localNet?.hasVpnTunnel == true || !isAwayFromHome) LiveGreen else ImouAmber
                     )
 
                     Row(

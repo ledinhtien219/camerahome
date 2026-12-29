@@ -1,7 +1,7 @@
 {
-  "versionCode": 10,
-  "versionName": "2.6.0",
-  "apkUrl": "http://192.168.1.100:8080/app-debug.apk",
-  "changelog": "- Sửa triệt để hiển thị xoay ngang (NavigationRail gọn bên trái, lưới 16:9 tràn màn hình, toàn màn hình ẩn thanh hệ thống + tự ẩn nút điều khiển)\n- Thêm tính năng Đàm thoại 2 chiều (ONVIF RTSP Backchannel + Imou CGI + thanh sóng micro trực tiếp)\n- Thêm chế độ Xem từ xa khi không ở nhà 4G/5G (tự động chuyển LAN / DDNS / Relay / Tailscale VPN)\n- Động cơ kép ExoPlayer + libVLC 3.6.3 phát mượt cả Imou & Ezviz CS-C6N",
+  "versionCode": 12,
+  "versionName": "2.7.0",
+  "apkUrl": "https://github.com/ledinhtien219/camerahome/releases/download/v2.7.0/CamLANViewer-v2.7.0.apk",
+  "changelog": "• Tích hợp trực tiếp lõi Tailscale (tsnet) ngay bên trong app — điện thoại KHÔNG cần cài app Tailscale rời.\n• Xem 4G/5G từ xa kèm xoay PTZ và đàm thoại 2 chiều xuyên qua đường hầm nội bộ.\n• Tự động nhận diện chuyển mạng Wi-Fi / 4G-5G và tự bật Tailscale khi ra ngoài.\n• Thêm nút Kiểm tra kết nối về nhà (hiển thị Subnet Router & độ trễ ms).",
   "mandatory": false
 }

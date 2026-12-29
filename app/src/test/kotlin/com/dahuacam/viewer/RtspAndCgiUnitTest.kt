@@ -12,6 +12,7 @@ import com.dahuacam.viewer.model.GridLayoutMode
 import com.dahuacam.viewer.model.RemoteAccessMode
 import com.dahuacam.viewer.network.AppUpdaterClient
 import com.dahuacam.viewer.network.DirectCameraClient
+import com.dahuacam.viewer.network.TailscaleTunnelManager
 import com.dahuacam.viewer.network.TwoWayAudioManager
 import com.dahuacam.viewer.ui.components.RtspLoadControlFactory
 import org.junit.Assert.assertEquals
@@ -214,5 +215,35 @@ class RtspAndCgiUnitTest {
         assertNotNull(track)
         assertEquals(8, track!!.payloadType)
         assertTrue(track.controlUrl.endsWith("/trackID=2"))
+    }
+
+    @Test
+    fun embeddedTailscaleTunnel_rewritesCameraUrlToLoopbackWhenAway() {
+        try {
+            TailscaleTunnelManager.clearTestOverrides()
+            TailscaleTunnelManager.testConnectedOverride = true
+            TailscaleTunnelManager.testForwarderOverride = { host, port ->
+                if (host == "192.168.1.9" && port == 554) 45123 else 45124
+            }
+            val cam = CameraChannel(
+                id = 1,
+                name = "Phòng Khách",
+                brand = CameraBrand.IMOU,
+                ip = "192.168.1.9",
+                password = "L2209355"
+            )
+            val autoSettings = AppSettings(remoteAccessMode = RemoteAccessMode.AUTO)
+            val atHomeUrl = RtspUrlBuilder.buildLiveUrl(cam, highQuality = true, settings = autoSettings, isAwayFromHome = false)
+            val awayUrl = RtspUrlBuilder.buildLiveUrl(cam, highQuality = true, settings = autoSettings, isAwayFromHome = true)
+
+            assertTrue("At home should stay direct LAN", atHomeUrl.contains("192.168.1.9:554"))
+            assertTrue("Away should route via embedded Tailscale loopback", awayUrl.contains("127.0.0.1:45123"))
+
+            val forcedRemoteSettings = AppSettings(remoteAccessMode = RemoteAccessMode.REMOTE_ONLY)
+            val forcedUrl = RtspUrlBuilder.buildLiveUrl(cam, highQuality = false, settings = forcedRemoteSettings, isAwayFromHome = false)
+            assertTrue("REMOTE_ONLY should tunnel even on LAN", forcedUrl.contains("127.0.0.1:45123"))
+        } finally {
+            TailscaleTunnelManager.clearTestOverrides()
+        }
     }
 }

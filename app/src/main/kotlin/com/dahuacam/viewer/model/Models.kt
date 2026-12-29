@@ -55,6 +55,26 @@ enum class RemoteAccessMode(val label: String) {
     REMOTE_ONLY("Từ xa")
 }
 
+enum class EmbeddedTailscaleState {
+    STOPPED,
+    STARTING,
+    NEEDS_LOGIN,
+    CONNECTED,
+    ERROR
+}
+
+data class TailscaleStatus(
+    val state: EmbeddedTailscaleState = EmbeddedTailscaleState.STOPPED,
+    val selfIp: String = "",
+    val authUrl: String = "",
+    val message: String = "Tailscale tích hợp đang tắt",
+    val peersSummary: String = "",
+    val lastProbeResult: String = ""
+) {
+    val isConnected: Boolean
+        get() = state == EmbeddedTailscaleState.CONNECTED
+}
+
 object UpdateDefaults {
     const val DEFAULT_MANIFEST_URL = "https://api.github.com/repos/ledinhtien219/camerahome/releases/latest"
 }
@@ -72,7 +92,11 @@ data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val remoteAccessMode: RemoteAccessMode = RemoteAccessMode.AUTO,
     val homeSubnetPrefix: String = "192.168.1",
-    val remoteHost: String = ""
+    val remoteHost: String = "",
+    val embeddedTailscaleEnabled: Boolean = false,
+    val embeddedTailscaleAutoAway: Boolean = true,
+    val embeddedTailscaleHostname: String = "camlan-android",
+    val embeddedTailscaleAuthKey: String = ""
 )
 
 data class UpdateReleaseInfo(

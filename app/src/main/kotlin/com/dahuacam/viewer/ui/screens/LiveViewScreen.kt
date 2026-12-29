@@ -2,10 +2,12 @@ package com.dahuacam.viewer.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -119,7 +121,9 @@ import com.dahuacam.viewer.model.AppSettings
 import com.dahuacam.viewer.model.CameraBrand
 import com.dahuacam.viewer.model.CameraChannel
 import com.dahuacam.viewer.model.CameraLimits
+import com.dahuacam.viewer.model.EmbeddedTailscaleState
 import com.dahuacam.viewer.model.GridLayoutMode
+import com.dahuacam.viewer.model.TailscaleStatus
 import com.dahuacam.viewer.network.LanScanner
 import com.dahuacam.viewer.network.TalkbackState
 import com.dahuacam.viewer.ui.components.FrameCaptureController
@@ -143,17 +147,20 @@ fun LiveViewScreen(
     isDarkTheme: Boolean,
     localNet: LanScanner.LocalNetworkInfo?,
     isAwayFromHome: Boolean,
+    tailscaleStatus: TailscaleStatus,
     cameras: List<CameraChannel>,
     refreshNonce: Int,
     onRefreshAll: () -> Unit,
     onToggleTheme: () -> Unit,
     onChangeGridLayout: (GridLayoutMode) -> Unit,
+    onToggleEmbeddedTailscale: (Boolean) -> Unit,
     onOpenScanner: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSingleCamera: (CameraChannel) -> Unit
 ) {
     KeepScreenOnEffect(enabled = settings.keepScreenOn && !settings.demoMode)
 
+    val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     var globalMuted by remember { mutableStateOf(true) }
@@ -179,8 +186,8 @@ fun LiveViewScreen(
         )
     }
 
-    val hasAnyRemote = remember(enabledCameras, settings) {
-        enabledCameras.any { RtspUrlBuilder.hasRemoteConfigured(it, settings) }
+    val hasAnyRemote = remember(enabledCameras, settings, tailscaleStatus) {
+        tailscaleStatus.isConnected || enabledCameras.any { RtspUrlBuilder.hasRemoteConfigured(it, settings) }
     }
 
     val pulse = rememberInfiniteTransition(label = "live_dot")
@@ -321,9 +328,12 @@ fun LiveViewScreen(
                             Text(
                                 text = when {
                                     settings.demoMode -> "Demo • ${enabledCameras.size}/${CameraLimits.MAX_CAMERAS} camera"
+                                    tailscaleStatus.isConnected -> "Tailscale tích hợp (${tailscaleStatus.selfIp.ifBlank { "OK" }}) • ${enabledCameras.size} cam"
+                                    tailscaleStatus.state == EmbeddedTailscaleState.STARTING -> "Đang nối Tailscale tích hợp..."
+                                    tailscaleStatus.state == EmbeddedTailscaleState.NEEDS_LOGIN -> "Tailscale chờ đăng nhập • Bấm để xác thực"
                                     localNet?.hasVpnTunnel == true -> "VPN Từ xa • ${enabledCameras.size}/${CameraLimits.MAX_CAMERAS} cam"
                                     isAwayFromHome && hasAnyRemote -> "Chế độ Từ xa (4G/5G) • ${enabledCameras.size} cam"
-                                    isAwayFromHome -> "Ngoài mạng nhà (4G/5G) • Chưa cài Từ xa"
+                                    isAwayFromHome -> "Ngoài mạng nhà (4G/5G) • Chưa bật Từ xa"
                                     else -> "${localNet?.deviceIp ?: "LAN"} • ${enabledCameras.size}/${CameraLimits.MAX_CAMERAS} cam"
                                 },
                                 fontSize = 11.sp,
@@ -403,8 +413,46 @@ fun LiveViewScreen(
 
         HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
 
-        // Helpful Away-from-home (4G/5G) banner when no remote relay/VPN/DDNS is active yet
-        if (!settings.demoMode && isAwayFromHome && !hasAnyRemote && !isLandscape) {
+        // Helpful Away-from-home (4G/5G) / Tailscale login banner
+        if (!settings.demoMode && tailscaleStatus.state == EmbeddedTailscaleState.NEEDS_LOGIN && !isLandscape) {
+            Surface(
+                color = colors.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Tailscale tích hợp đang chờ đăng nhập 1 lần để xem camera từ xa.",
+                        fontSize = 11.sp,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        if (tailscaleStatus.authUrl.isNotBlank()) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(tailscaleStatus.authUrl)))
+                            }
+                        } else {
+                            onOpenSettings()
+                        }
+                    }) {
+                        Text(
+                            text = if (tailscaleStatus.authUrl.isNotBlank()) "Đăng nhập" else "Mở Cài đặt",
+                            color = colors.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        } else if (!settings.demoMode && isAwayFromHome && !hasAnyRemote && !isLandscape) {
             Surface(
                 color = ImouAmber.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, ImouAmber.copy(alpha = 0.45f)),
@@ -419,13 +467,28 @@ fun LiveViewScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Bạn đang ở ngoài nhà (4G/5G). Cần bật Tailscale VPN hoặc nhập DDNS/Relay để xem từ xa.",
+                        text = if (tailscaleStatus.state == EmbeddedTailscaleState.STARTING) {
+                            "Đang tự động kết nối Tailscale tích hợp về nhà..."
+                        } else {
+                            "Đang ở ngoài mạng nhà (4G/5G). Bật Tailscale tích hợp để xem camera ngay!"
+                        },
                         fontSize = 11.sp,
                         color = colors.onSurface,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onOpenSettings) {
-                        Text("Cài Từ xa", color = ImouAmber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    if (tailscaleStatus.state == EmbeddedTailscaleState.STARTING) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.padding(end = 10.dp).size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = ImouAmber
+                        )
+                    } else {
+                        TextButton(onClick = {
+                            onToggleEmbeddedTailscale(true)
+                            onOpenSettings()
+                        }) {
+                            Text("Bật Tailscale", color = ImouAmber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
                     }
                 }
             }
@@ -615,10 +678,10 @@ private fun CameraTileCard(
     compact: Boolean,
     onClick: () -> Unit
 ) {
-    val rtspUrl = remember(camera, highQuality, settings, isAwayFromHome) {
+    val rtspUrl = remember(camera, highQuality, settings, isAwayFromHome, refreshNonce) {
         RtspUrlBuilder.buildLiveUrl(camera, highQuality = highQuality, settings = settings, isAwayFromHome = isAwayFromHome)
     }
-    val mainFallbackUrl = remember(camera, settings, isAwayFromHome) {
+    val mainFallbackUrl = remember(camera, settings, isAwayFromHome, refreshNonce) {
         RtspUrlBuilder.buildLiveUrl(camera, highQuality = true, settings = settings, isAwayFromHome = isAwayFromHome)
     }
     val isCameraConfigured = remember(camera, settings) {
@@ -703,9 +766,11 @@ private fun CameraTileCard(
                     )
                     if (!compact && camera.ip.isNotBlank()) {
                         Text(
-                            text = if (RtspUrlBuilder.shouldUseRemote(settings, isAwayFromHome, camera)) {
-                                "Từ xa • ${settings.remoteHost.ifBlank { "Relay" }}"
-                            } else camera.ip,
+                            text = when {
+                                rtspUrl.contains("@127.0.0.1:") || rtspUrl.contains("://127.0.0.1:") -> "Tailscale • ${camera.ip}"
+                                RtspUrlBuilder.shouldUseRemote(settings, isAwayFromHome, camera) -> "Từ xa • ${settings.remoteHost.ifBlank { "Relay" }}"
+                                else -> camera.ip
+                            },
                             color = TextSecondary,
                             fontSize = 9.sp,
                             maxLines = 1
@@ -834,10 +899,10 @@ fun SingleCameraScreen(
         }
     }
 
-    val rtspUrl = remember(camera, highQuality, settings, isAwayFromHome) {
+    val rtspUrl = remember(camera, highQuality, settings, isAwayFromHome, refreshNonce, localNonce) {
         RtspUrlBuilder.buildLiveUrl(camera, highQuality = highQuality, settings = settings, isAwayFromHome = isAwayFromHome)
     }
-    val mainFallbackUrl = remember(camera, settings, isAwayFromHome) {
+    val mainFallbackUrl = remember(camera, settings, isAwayFromHome, refreshNonce, localNonce) {
         RtspUrlBuilder.buildLiveUrl(camera, highQuality = true, settings = settings, isAwayFromHome = isAwayFromHome)
     }
     val isCameraConfigured = remember(camera, settings) {

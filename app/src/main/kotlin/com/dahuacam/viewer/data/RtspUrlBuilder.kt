@@ -3,6 +3,7 @@ package com.dahuacam.viewer.data
 import com.dahuacam.viewer.model.AppSettings
 import com.dahuacam.viewer.model.CameraChannel
 import com.dahuacam.viewer.model.RemoteAccessMode
+import com.dahuacam.viewer.network.TailscaleTunnelManager
 import java.net.URLEncoder
 
 object RtspUrlBuilder {
@@ -16,12 +17,54 @@ object RtspUrlBuilder {
         settings: AppSettings? = null,
         isAwayFromHome: Boolean = false
     ): String {
+        // Priority 1: Embedded Tailscale userspace tunnel (zero external app / zero port-forwarding!)
+        if (TailscaleTunnelManager.shouldUseTunnel(settings, isAwayFromHome)) {
+            val (tunHost, tunPort) = TailscaleTunnelManager.resolveEndpoint(
+                host = camera.ip,
+                port = camera.rtspPort,
+                settings = settings,
+                isAwayFromHome = isAwayFromHome
+            )
+            if (tunHost == "127.0.0.1") {
+                return buildUrlWithHostPort(camera, tunHost, tunPort, highQuality)
+            }
+        }
+
+        // Priority 2: DDNS / Port-forwarding / Relay remote URL
         val useRemote = shouldUseRemote(settings, isAwayFromHome, camera)
         if (useRemote) {
             val remoteUrl = buildRemoteUrl(camera, settings?.remoteHost.orEmpty(), highQuality)
             if (remoteUrl != null) return remoteUrl
         }
+
+        // Priority 3: Direct LAN RTSP URL
         return buildLanUrl(camera, highQuality)
+    }
+
+    private fun buildUrlWithHostPort(
+        camera: CameraChannel,
+        host: String,
+        port: Int,
+        highQuality: Boolean
+    ): String {
+        val custom = if (highQuality) camera.customMainRtsp.trim() else camera.customSubRtsp.trim()
+        if (custom.startsWith("rtsp://", ignoreCase = true)) {
+            val rewritten = Regex("""^(rtsp://(?:[^@/]+@)?)([^/:]+)(?::\d+)?(/.*)?$""", RegexOption.IGNORE_CASE)
+                .replace(custom) { m ->
+                    val prefix = m.groupValues[1]
+                    val path = m.groupValues[3]
+                    "$prefix$host:$port$path"
+                }
+            if (rewritten != custom) return rewritten
+        }
+        val auth = buildAuthPrefix(camera.username.trim(), camera.password)
+        val rawPath = if (highQuality) {
+            camera.mainRtspPath.trim().ifEmpty { camera.brand.defaultMainPath }
+        } else {
+            camera.subRtspPath.trim().ifEmpty { camera.brand.defaultSubPath }
+        }
+        val path = if (rawPath.startsWith("/")) rawPath else "/$rawPath"
+        return "rtsp://$auth$host:$port$path"
     }
 
     fun buildLanUrl(
