@@ -18,6 +18,8 @@ import kotlinx.coroutines.withContext
 import tsnetbridge.StatusCallback
 import tsnetbridge.Tsnetbridge
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -143,6 +145,9 @@ object TailscaleTunnelManager {
 
         scope.launch {
             try {
+                // Push Android network interfaces + gateway + DNS BEFORE starting tsnet
+                // so netmon never touches netlinkrib (blocked by SELinux on Android 11-16).
+                pushAndroidNetworkSnapshot(context)
                 AppLogger.i("TAILSCALE", "Khởi động Tailscale tích hợp (hostname=$safeHost, dns=$dnsCsv)")
                 Tsnetbridge.start(stateDir, safeHost, authKey.trim(), dnsCsv, object : StatusCallback {
                     override fun onStateChanged(state: String?, selfIp: String?, message: String?) {
@@ -230,12 +235,66 @@ object TailscaleTunnelManager {
     }
 
     fun refreshDns(context: Context) {
+        scope.launch {
+            runCatching { pushAndroidNetworkSnapshot(context) }
+        }
+    }
+
+    private fun pushAndroidNetworkSnapshot(context: Context) {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val lp = runCatching { cm?.getLinkProperties(cm.activeNetwork) }.getOrNull()
+        val defaultIfName = lp?.interfaceName.orEmpty()
+        val defaultGw = lp?.routes
+            ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
+            ?.gateway?.hostAddress
+            ?: lp?.routes?.firstOrNull { it.isDefaultRoute }?.gateway?.hostAddress
+            ?: ""
         val dnsCsv = extractActiveDnsCsv(context)
-        if (dnsCsv.isNotBlank()) {
-            scope.launch {
-                runCatching { Tsnetbridge.setDnsServers(dnsCsv) }
+
+        val lines = mutableListOf<String>()
+        val seenNames = mutableSetOf<String>()
+
+        // 1. Always include active Android LinkProperties interface first (works even when getNetworkInterfaces restricts non-active IFs)
+        if (lp != null && defaultIfName.isNotBlank()) {
+            val cidrs = lp.linkAddresses.mapNotNull { la ->
+                val ip = la.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                "$ip/${la.prefixLength}"
+            }
+            if (cidrs.isNotEmpty()) {
+                val mtu = runCatching { lp.mtu }.getOrDefault(1500).let { if (it > 0) it else 1500 }
+                lines += "$defaultIfName|2|$mtu|1|0|${cidrs.joinToString(",")}"
+                seenNames += defaultIfName
             }
         }
+
+        // 2. Enumerate Java NetworkInterfaces (uses Bionic getifaddrs, permitted on Android 11-16)
+        runCatching {
+            val nis = NetworkInterface.getNetworkInterfaces()
+            while (nis != null && nis.hasMoreElements()) {
+                val ni = nis.nextElement()
+                val name = ni.name ?: continue
+                if (seenNames.contains(name)) continue
+                val isUp = runCatching { ni.isUp }.getOrDefault(false)
+                val isLoopback = runCatching { ni.isLoopback }.getOrDefault(false)
+                val idx = runCatching { ni.index }.getOrDefault(lines.size + 1).coerceAtLeast(1)
+                val mtu = runCatching { ni.mtu }.getOrDefault(1500).let { if (it > 0) it else 1500 }
+                val cidrs = ni.interfaceAddresses.mapNotNull { ia ->
+                    val ip = ia.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                    val prefix = ia.networkPrefixLength.toInt().coerceIn(0, if (ip.contains(":")) 128 else 32)
+                    "$ip/$prefix"
+                }
+                if (cidrs.isNotEmpty() && isUp) {
+                    lines += "$name|$idx|$mtu|1|${if (isLoopback) 1 else 0}|${cidrs.joinToString(",")}"
+                    seenNames += name
+                }
+            }
+        }
+
+        if (!seenNames.contains("lo")) {
+            lines += "lo|1|65536|1|1|127.0.0.1/8"
+        }
+
+        Tsnetbridge.updateAndroidNetwork(lines.joinToString("\n"), defaultIfName, defaultGw, dnsCsv)
     }
 
     suspend fun refreshPeersSummary(): String = withContext(Dispatchers.IO) {

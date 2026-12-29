@@ -7,12 +7,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"tailscale.com/ipn"
+	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
 )
 
@@ -40,9 +42,36 @@ var (
 	forwarders   = map[string]*tcpForwarder{}
 	dnsServers   = []string{"1.1.1.1:53", "8.8.8.8:53"}
 	dnsMu        sync.RWMutex
+	ifacesMu     sync.RWMutex
+	androidIfs   []netmon.Interface
 )
 
 func init() {
+	// Register an Android-safe interface getter so Tailscale's netmon NEVER calls
+	// Go's net.Interfaces() -> netlinkrib (blocked by SELinux on Android 11-16!).
+	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
+		ifacesMu.RLock()
+		copied := make([]netmon.Interface, len(androidIfs))
+		copy(copied, androidIfs)
+		ifacesMu.RUnlock()
+		if len(copied) > 0 {
+			return copied, nil
+		}
+		// Minimal fallback before Android pushes its first interface snapshot
+		_, loNet, _ := net.ParseCIDR("127.0.0.1/8")
+		return []netmon.Interface{
+			{
+				Interface: &net.Interface{
+					Index: 1,
+					MTU:   65536,
+					Name:  "lo",
+					Flags: net.FlagUp | net.FlagLoopback | net.FlagRunning,
+				},
+				AltAddrs: []net.Addr{loNet},
+			},
+		}, nil
+	})
+
 	// Android does not have /etc/resolv.conf, so configure Go's pure resolver
 	// to dial Android's active DNS servers (passed from Kotlin) with public fallbacks.
 	net.DefaultResolver = &net.Resolver{
@@ -77,6 +106,80 @@ func init() {
 	}
 }
 
+// UpdateAndroidNetwork pushes Android's active interfaces, default route, gateway, and DNS servers
+// from Java/Kotlin ConnectivityManager & NetworkInterface into Tailscale's netmon (avoids netlinkrib).
+// interfacesSpec format: one interface per line: "name|index|mtu|isUp|isLoopback|cidr1,cidr2"
+func UpdateAndroidNetwork(interfacesSpec string, defaultIfName string, defaultGateway string, dnsCsv string) {
+	if strings.TrimSpace(dnsCsv) != "" {
+		SetDnsServers(dnsCsv)
+	}
+	updateAndroidDefaultRoute(strings.TrimSpace(defaultIfName), strings.TrimSpace(defaultGateway))
+
+	parsed := make([]netmon.Interface, 0, 8)
+	for _, rawLine := range strings.Split(interfacesSpec, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 6 {
+			continue
+		}
+		name := strings.TrimSpace(parts[0])
+		if name == "" {
+			continue
+		}
+		idx, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if idx <= 0 {
+			idx = len(parsed) + 1
+		}
+		mtu, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
+		if mtu <= 0 {
+			mtu = 1500
+		}
+		isUp := strings.TrimSpace(parts[3]) == "1"
+		isLoopback := strings.TrimSpace(parts[4]) == "1"
+
+		var flags net.Flags
+		if isUp {
+			flags |= net.FlagUp | net.FlagRunning
+		}
+		if isLoopback {
+			flags |= net.FlagLoopback
+		} else {
+			flags |= net.FlagBroadcast | net.FlagMulticast
+		}
+
+		addrs := make([]net.Addr, 0, 4)
+		for _, cidr := range strings.Split(parts[5], ",") {
+			c := strings.TrimSpace(cidr)
+			if c == "" {
+				continue
+			}
+			ip, ipNet, err := net.ParseCIDR(c)
+			if err == nil && ip != nil && ipNet != nil {
+				addrs = append(addrs, &net.IPNet{IP: ip, Mask: ipNet.Mask})
+			}
+		}
+
+		parsed = append(parsed, netmon.Interface{
+			Interface: &net.Interface{
+				Index: idx,
+				MTU:   mtu,
+				Name:  name,
+				Flags: flags,
+			},
+			AltAddrs: addrs,
+		})
+	}
+
+	if len(parsed) > 0 {
+		ifacesMu.Lock()
+		androidIfs = parsed
+		ifacesMu.Unlock()
+	}
+}
+
 // SetDnsServers updates the DNS server list (comma-separated IPs from Android LinkProperties).
 func SetDnsServers(csvServers string) {
 	parsed := make([]string, 0, 6)
@@ -107,7 +210,17 @@ func SetDnsServers(csvServers string) {
 }
 
 // Start boots the embedded Tailscale tsnet node inside the app process.
-func Start(stateDir string, hostname string, authKey string, dnsCsv string, cb StatusCallback) error {
+func Start(stateDir string, hostname string, authKey string, dnsCsv string, cb StatusCallback) (retErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			stack := string(debug.Stack())
+			msg := fmt.Sprintf("PANIC in tsnet.Start: %v\n%s", r, stack)
+			if cb != nil {
+				cb.OnLog(msg)
+			}
+			retErr = fmt.Errorf("tsnet panic: %v | %s", r, firstStackLines(stack, 8))
+		}
+	}()
 	if dnsCsv != "" {
 		SetDnsServers(dnsCsv)
 	}
@@ -123,6 +236,13 @@ func Start(stateDir string, hostname string, authKey string, dnsCsv string, cb S
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("mkdir stateDir: %w", err)
 	}
+	// Android app processes have no /tmp, TMPDIR, HOME, or TS_LOGS_DIR;
+	// set them to stateDir so logpolicy.LogsDir and os.MkdirTemp never panic.
+	_ = os.Setenv("TS_LOGS_DIR", stateDir)
+	_ = os.Setenv("TMPDIR", stateDir)
+	_ = os.Setenv("HOME", stateDir)
+	_ = os.Setenv("XDG_CONFIG_HOME", stateDir)
+	_ = os.Setenv("XDG_CACHE_HOME", stateDir)
 
 	srv := &tsnet.Server{
 		Dir:       stateDir,
@@ -564,4 +684,12 @@ func GetPeersSummary() string {
 		sb.WriteString("\nLưu ý: Các thiết bị ở nhà hiện đang Offline.")
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+func firstStackLines(stack string, maxLines int) string {
+	lines := strings.Split(stack, "\n")
+	if len(lines) > maxLines {
+		lines = lines[:maxLines]
+	}
+	return strings.Join(lines, " | ")
 }
