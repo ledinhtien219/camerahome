@@ -120,10 +120,16 @@ object TailscaleTunnelManager {
     fun start(
         context: Context,
         hostname: String,
-        authKey: String = ""
+        authKey: String = "",
+        forceRestart: Boolean = false
     ) {
         val cur = _status.value.state
-        if (cur == EmbeddedTailscaleState.STARTING || cur == EmbeddedTailscaleState.CONNECTED) {
+        if (!forceRestart && (
+                cur == EmbeddedTailscaleState.STARTING ||
+                    cur == EmbeddedTailscaleState.NEEDS_LOGIN ||
+                    cur == EmbeddedTailscaleState.CONNECTED
+                )
+        ) {
             refreshDns(context)
             return
         }

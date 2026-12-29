@@ -1,7 +1,7 @@
 {
-  "versionCode": 14,
-  "versionName": "2.7.2",
-  "apkUrl": "https://github.com/ledinhtien219/camerahome/releases/download/v2.7.2/CamLANViewer-v2.7.2.apk",
-  "changelog": "• Sửa triệt để lỗi 'netlinkrib: permission denied' khi bật Tailscale tích hợp trên Android 11–16 (sử dụng netmon.RegisterInterfaceGetter từ Android ConnectivityManager).\n• Giữ nguyên tính năng tự nhận Wi-Fi nơi khác trùng dải 192.168.1.x và nút TS/LAN 1 chạm.",
+  "versionCode": 15,
+  "versionName": "2.7.3",
+  "apkUrl": "https://github.com/ledinhtien219/camerahome/releases/download/v2.7.3/CamLANViewer-v2.7.3.apk",
+  "changelog": "• Giữ nguyên phiên chờ đăng nhập Tailscale khi chuyển mạng Wi-Fi/4G hoặc quay lại từ trình duyệt (không bị khởi động lại phiên giữa chừng).",
   "mandatory": false
 }

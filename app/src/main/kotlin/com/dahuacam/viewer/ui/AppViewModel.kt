@@ -291,7 +291,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         TailscaleTunnelManager.start(
             context = getApplication(),
             hostname = updated.embeddedTailscaleHostname,
-            authKey = key
+            authKey = key,
+            forceRestart = true
         )
     }
 
